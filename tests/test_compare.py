@@ -37,6 +37,8 @@ def _make(backend: str, data: dict, name: str):
         return df.to_pandas()
     if backend == "polars_lazy":
         return df.lazy()
+    if backend == "pyarrow":
+        return df.to_arrow()
     if backend == "duckdb":
         con = _make.con  # one connection so both tables can be joined in DuckDB
         return con.create_table(name, df, overwrite=True)
@@ -272,6 +274,37 @@ def test_numeric_tolerance(tolerance, n_changed):
     s = pl.DataFrame({"id": [1, 2, 3], "v": [1.0, 100.0, 5.0]})
     t = pl.DataFrame({"id": [1, 2, 3], "v": [1.4, 100.9, 5.6]})
     assert compare(s, t, keys="id", tolerance=tolerance).n_changed == n_changed
+
+
+@pytest.mark.parametrize("backend", [*BACKENDS, "pyarrow"])
+@pytest.mark.parametrize(
+    "dtypes, values, tolerance, n_changed",
+    [
+        ((pl.UInt32, pl.UInt32), (5, 6), 1, 0),
+        ((pl.UInt64, pl.UInt64), (2**64 - 2, 2**64 - 1), 1, 0),
+        ((pl.UInt64, pl.UInt64), (1, 2**64 - 1), 1, 1),
+        ((pl.UInt64, pl.UInt64), (0, 2**64 - 1), 2**64, 0),
+        ((pl.UInt8, pl.UInt8), (0, 255), 1, 1),
+        ((pl.UInt32, pl.Float64), (5, 6.5), 1, 1),
+    ],
+)
+def test_unsigned_tolerance_does_not_wrap_around(backend, dtypes, values, tolerance, n_changed):
+    # 5 - 6 isn't an unsigned number
+    s, t = (
+        pl.DataFrame({"id": [1], "v": pl.Series([v], dtype=dtype)})
+        for v, dtype in zip(values, dtypes)
+    )
+    s, t = _make(backend, s, "s"), _make(backend, t, "t")
+    assert compare(s, t, keys="id", tolerance=tolerance).n_changed == n_changed
+    assert compare(t, s, keys="id", tolerance=tolerance).n_changed == n_changed
+
+
+@pytest.mark.parametrize("backend", [*BACKENDS, "pyarrow"])
+def test_unsigned_relative_tolerance(backend):
+    s = pl.DataFrame({"id": [1, 2], "v": pl.Series([100, 1], dtype=pl.UInt64)})
+    t = pl.DataFrame({"id": [1, 2], "v": pl.Series([110, 2**64 - 1], dtype=pl.UInt64)})
+    s, t = _make(backend, s, "s"), _make(backend, t, "t")
+    assert compare(s, t, keys="id", tolerance={"rtol": 0.1}).n_changed == 1
 
 
 def test_global_tolerance_skips_non_numeric_columns():

@@ -122,12 +122,13 @@ def test_total_row_counts_without_keys_or_measures(backend):
         pb.Validate(data=target)
         .tbl_reconcile(tbl_compare=source, agg="count")
         .tbl_reconcile(tbl_compare=target, agg="count")
+        .tbl_reconcile(tbl_compare=source, agg="count", tolerance=1)
         .interrogate()
     )
     # 6 rows in the source and 7 in the target
     row = pl.DataFrame(v.get_data_extracts(i=1, frame=True)).row(0, named=True)
     assert (row["n_rows_source"], row["n_rows_target"]) == (6, 7)
-    assert [_step(v, i).all_passed for i in (1, 2)] == [False, True]
+    assert [_step(v, i).all_passed for i in (1, 2, 3)] == [False, True, True]
 
 
 def test_multiple_measures_and_aggregations():

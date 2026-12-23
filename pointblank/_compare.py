@@ -3310,10 +3310,18 @@ def _differs_expr(spec: _ColumnSpec, null_equal: bool) -> Any:
     equal = (a == b).fill_null(False)
     if spec.atol is not None or spec.rtol is not None:
         if s_num and t_num:
+            if a_dtype.is_unsigned_integer() and b_dtype.is_unsigned_integer():
+                # (The smaller from the larger, as the other way around isn't an unsigned number.
+                # Divided by 1 to get a float, as PyArrow can't compare a large integer with one)
+                larger = a >= b
+                delta = nw.when(larger).then(a).otherwise(b) - nw.when(larger).then(b).otherwise(a)
+                delta = delta / 1
+            else:
+                delta = (a - b).abs()
             bound = nw.lit(float(spec.atol or 0.0))
             if spec.rtol:
                 bound = bound + nw.lit(float(spec.rtol)) * a.abs()
-            within = (a - b).abs() <= bound
+            within = delta <= bound
             if spec.rtol:
                 # (An infinite source value would make the bound infinite, matching any value)
                 within = within & (a.abs() <= nw.lit(sys.float_info.max))
