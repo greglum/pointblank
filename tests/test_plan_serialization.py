@@ -1,6 +1,8 @@
+import datetime
 import json
 import warnings
 
+import pandas as pd
 import pytest
 
 import pointblank as pb
@@ -789,6 +791,38 @@ def test_to_yaml_after_interrogation_writes_original_segments(small_table):
         s.segments for s in validation.validation_info
     ]
     assert _results(rebuilt) == _results(validation)
+
+
+@pytest.mark.parametrize(
+    "column, value",
+    [
+        ("d", datetime.date(2016, 1, 4)),
+        ("d", (datetime.date(2016, 1, 4), datetime.date(2016, 1, 5))),
+        ("d", pb.seg_group([datetime.date(2016, 1, 4), datetime.date(2016, 1, 5)])),
+        ("t", datetime.datetime(2016, 1, 4, 10, 30)),
+        ("t", pd.Timestamp("2016-01-04 10:30")),
+    ],
+)
+def test_date_segments_round_trip(column, value):
+    import polars as pl
+
+    data = pl.DataFrame(
+        {
+            "d": [datetime.date(2016, 1, 4), datetime.date(2016, 1, 5)],
+            "t": [datetime.datetime(2016, 1, 4, 10, 30), datetime.datetime(2016, 1, 5)],
+            "x": [1, -1],
+        }
+    )
+    validation = Validate(data=data).col_vals_gt(columns="x", value=0, segments=(column, value))
+
+    namespace = {"your_data": data}
+    exec(validation.to_code(), namespace)
+    rebuilt_code = namespace["validation"].interrogate()
+    rebuilt_yaml = yaml_interrogate(validation.to_yaml(), set_tbl=data)
+
+    expected = [(s.segments, s.n, s.n_passed) for s in validation.interrogate().validation_info]
+    for rebuilt in (rebuilt_code, rebuilt_yaml):
+        assert [(s.segments, s.n, s.n_passed) for s in rebuilt.validation_info] == expected
 
 
 def _active_plan(data):

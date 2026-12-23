@@ -6440,11 +6440,43 @@ def _as_python_scalar(value: Any) -> Any:
     return value
 
 
+class _SegmentDate:
+    """A date or naive datetime in `segments=`, which is written as such rather than as a string."""
+
+    def __init__(self, value: datetime.date) -> None:
+        self.value = value
+
+
+def _keep_segment_dates(value: Any) -> Any:
+    """Wrap the dates in a `segments=` value so `to_code()` and `to_yaml()` keep them as dates.
+
+    A segment value is matched against the column as it is, so a date written as a string (as is
+    done for `value=`) would no longer match a date or datetime column.
+    """
+    value = _as_python_scalar(value)
+    if isinstance(value, Segment):
+        return Segment(_keep_segment_dates(value.segments))
+    if isinstance(value, list):
+        return [_keep_segment_dates(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_keep_segment_dates(v) for v in value)
+    if isinstance(value, datetime.datetime):
+        # A `pd.NaT` isn't equal to itself, and time zones are handled by the code renderer
+        if value == value and value.tzinfo is None:
+            # (also turns a `pd.Timestamp` into a plain datetime)
+            return _SegmentDate(datetime.datetime.combine(value.date(), value.time()))
+    elif isinstance(value, datetime.date):
+        return _SegmentDate(value)
+    return value
+
+
 def _render_code_value(value: Any) -> str:
     """Render a single Python value as source code for `to_code()`."""
     value = _as_python_scalar(value)
     if isinstance(value, _UnserializablePlaceholder):
         return value.code
+    if isinstance(value, _SegmentDate):
+        return repr(value.value)
     if isinstance(value, bool):
         return "True" if value else "False"
     if value is None:
@@ -6536,7 +6568,7 @@ def _code_value_imports(value: Any) -> set[str]:
         return {"import datetime", "from zoneinfo import ZoneInfo"}
     if isinstance(value, decimal.Decimal):
         return {"from decimal import Decimal"}
-    if isinstance(value, (datetime.time, datetime.timedelta)):
+    if isinstance(value, (datetime.time, datetime.timedelta, _SegmentDate)):
         return {"import datetime"}
     if isinstance(value, Segment):
         value = value.segments
@@ -6645,6 +6677,9 @@ def _value_to_yaml(value: Any, warnings_out: list[str]) -> Any:
             return None
         warnings_out.append(value.note)
         return value.yaml_value
+    if isinstance(value, _SegmentDate):
+        # YAML has date and timestamp literals, which are read back as dates and datetimes
+        return value.value
     if isinstance(value, bool) or value is None or isinstance(value, (int, float, str)):
         return value
     if isinstance(value, (decimal.Decimal, datetime.time)) or _is_zoned_datetime(value):
@@ -29521,7 +29556,11 @@ class Validate:
             )
             if step is not None:
                 steps.append(step)
-        return _coalesce_plan_steps(steps)
+        steps = _coalesce_plan_steps(steps)
+        for _, params in steps:
+            if "segments" in params:
+                params["segments"] = _keep_segment_dates(params["segments"])
+        return steps
 
     def to_code(self) -> str:
         """
