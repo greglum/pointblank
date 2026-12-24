@@ -6440,8 +6440,28 @@ def _as_python_scalar(value: Any) -> Any:
     return value
 
 
-def _render_code_value(value: Any) -> str:
-    """Render a single Python value as source code for `to_code()`."""
+def _segment_date(value: Any) -> datetime.date | None:
+    """Get a date or naive datetime in `segments=` as a plain `datetime` value, if nothing is lost.
+
+    A segment value is compared with the column as it is, so a date written as a string (as is done
+    for `value=`) would no longer match a date or datetime column.
+    """
+    if isinstance(value, datetime.datetime):
+        # A `pd.NaT` isn't equal to itself, a `pd.Timestamp` can hold nanoseconds, and time zones
+        # are handled by the code renderer
+        if value != value or value.tzinfo is not None or getattr(value, "nanosecond", 0):
+            return None
+        return datetime.datetime.combine(value.date(), value.time())
+    if isinstance(value, datetime.date):
+        return datetime.date(value.year, value.month, value.day)
+    return None
+
+
+def _render_code_value(value: Any, segment: bool = False) -> str:
+    """Render a single Python value as source code for `to_code()`.
+
+    With `segment=True`, the dates in a `segments=` value are written as dates.
+    """
     value = _as_python_scalar(value)
     if isinstance(value, _UnserializablePlaceholder):
         return value.code
@@ -6459,6 +6479,8 @@ def _render_code_value(value: Any) -> str:
     if _is_zoned_datetime(value):
         return _render_zoned_datetime_code(value)
     if isinstance(value, (datetime.datetime, datetime.date)):
+        if segment and (date := _segment_date(value)) is not None:
+            return repr(date)
         return json.dumps(value.isoformat())
     if isinstance(value, decimal.Decimal):
         return f"Decimal({json.dumps(str(value))})"
@@ -6479,12 +6501,12 @@ def _render_code_value(value: Any) -> str:
     if isinstance(value, MissingSpec):
         return _missing_spec_to_code(value)
     if isinstance(value, Segment):
-        return f"pb.seg_group({_render_code_value(value.segments)})"
+        return f"pb.seg_group({_render_code_value(value.segments, segment)})"
     if isinstance(value, tuple):
-        inner = ", ".join(_render_code_value(v) for v in value)
+        inner = ", ".join(_render_code_value(v, segment) for v in value)
         return f"({inner},)" if len(value) == 1 else f"({inner})"
     if isinstance(value, list):
-        return "[" + ", ".join(_render_code_value(v) for v in value) + "]"
+        return "[" + ", ".join(_render_code_value(v, segment) for v in value) + "]"
     if isinstance(value, dict):
         # e.g., the `column_map=`, `tolerance=`, and `normalize=` settings of `tbl_match()`
         items = (f"{_render_code_value(k)}: {_render_code_value(v)}" for k, v in value.items())
@@ -6529,7 +6551,7 @@ def _render_zoned_datetime_code(value: datetime.datetime) -> str:
     return f"datetime.datetime({', '.join(args)})"
 
 
-def _code_value_imports(value: Any) -> set[str]:
+def _code_value_imports(value: Any, segment: bool = False) -> set[str]:
     """Get the imports needed by the code that `_render_code_value()` writes for a value."""
     value = _as_python_scalar(value)
     if _is_zoned_datetime(value):
@@ -6538,12 +6560,14 @@ def _code_value_imports(value: Any) -> set[str]:
         return {"from decimal import Decimal"}
     if isinstance(value, (datetime.time, datetime.timedelta)):
         return {"import datetime"}
+    if segment and _segment_date(value) is not None:
+        return {"import datetime"}
     if isinstance(value, Segment):
         value = value.segments
     if isinstance(value, dict):
         value = [*value.keys(), *value.values()]
     if isinstance(value, (list, tuple)):
-        return set().union(*(_code_value_imports(v) for v in value))
+        return set().union(*(_code_value_imports(v, segment) for v in value))
     return set()
 
 
@@ -6594,7 +6618,7 @@ def _render_step_code(method: str, params: dict[str, Any]) -> str:
         elif key in ("columns", "columns_subset"):
             parts.append(f"{key}={_render_columns_arg(value)}")
         else:
-            parts.append(f"{key}={_render_code_value(value)}")
+            parts.append(f"{key}={_render_code_value(value, segment=key == 'segments')}")
     return f"    .{method}(" + ", ".join(parts) + ")"
 
 
@@ -6637,8 +6661,11 @@ def _history_source(history: Any) -> str | list[str] | None:
     return None
 
 
-def _value_to_yaml(value: Any, warnings_out: list[str]) -> Any:
-    """Convert a Python value into a YAML-safe structure for `to_yaml()`."""
+def _value_to_yaml(value: Any, warnings_out: list[str], segment: bool = False) -> Any:
+    """Convert a Python value into a YAML-safe structure for `to_yaml()`.
+
+    With `segment=True`, the dates in a `segments=` value are written as dates.
+    """
     value = _as_python_scalar(value)
     if isinstance(value, _UnserializablePlaceholder):
         if value.yaml_value in ("null", None):
@@ -6653,6 +6680,9 @@ def _value_to_yaml(value: Any, warnings_out: list[str]) -> Any:
         # zone); `yaml_interrogate()` builds these values without needing `allow_python=True`
         return {"python": _render_code_value(value)}
     if isinstance(value, (datetime.datetime, datetime.date)):
+        if segment and (date := _segment_date(value)) is not None:
+            # YAML has date and timestamp literals, which are read back as dates and datetimes
+            return date
         return value.isoformat()
     if isinstance(value, ReferenceColumn):
         # A column reference used as a comparison value must round-trip as a Python expression,
@@ -6681,11 +6711,11 @@ def _value_to_yaml(value: Any, warnings_out: list[str]) -> Any:
     if isinstance(value, MissingSpec):
         return _missing_spec_to_yaml(value)
     if isinstance(value, Segment):
-        return {"python": f"pb.seg_group({_render_code_value(value.segments)})"}
+        return {"python": f"pb.seg_group({_render_code_value(value.segments, segment)})"}
     if isinstance(value, tuple):
-        return [_value_to_yaml(v, warnings_out) for v in value]
+        return [_value_to_yaml(v, warnings_out, segment) for v in value]
     if isinstance(value, list):
-        return [_value_to_yaml(v, warnings_out) for v in value]
+        return [_value_to_yaml(v, warnings_out, segment) for v in value]
     if isinstance(value, dict):
         # e.g., the `column_map=`, `tolerance=`, and `normalize=` settings of `tbl_match()`
         return {str(k): _value_to_yaml(v, warnings_out) for k, v in value.items()}
@@ -6714,7 +6744,9 @@ def _segments_to_yaml(segments: Any, warnings_out: list[str]) -> Any:
     """
     items = [segments] if isinstance(segments, (str, tuple)) else list(segments)
     result = [
-        item if isinstance(item, str) else [_value_to_yaml(v, warnings_out) for v in item]
+        item
+        if isinstance(item, str)
+        else [_value_to_yaml(v, warnings_out, segment=True) for v in item]
         for item in items
     ]
     return result[0] if isinstance(segments, str) else result
@@ -29688,7 +29720,13 @@ class Validate:
         # Values such as `Decimal("2.2")` and `datetime.time(9, 30)` need their own imports, which
         # go first as standard-library imports (`import datetime`, then `from decimal ...`)
         std_imports = sorted(
-            set().union(*(_code_value_imports(v) for _, params in steps for v in params.values())),
+            set().union(
+                *(
+                    _code_value_imports(value, segment=key == "segments")
+                    for _, params in steps
+                    for key, value in params.items()
+                )
+            ),
             key=lambda line: (line.startswith("from "), line),
         )
 
