@@ -8276,14 +8276,13 @@ class Validate:
         """
         from copy import deepcopy
 
-        # Create a deep copy of the current Validate object, without copying the tables that it
-        # holds (some, such as PySpark DataFrames, can't be copied, and they're replaced anyway)
-        memo: dict[int, Any] = {id(self.data): None}
+        # Don't copy backend tables (Spark, for example). A step may also use the
+        # original table as its comparison, so keep that reference when replacing data.
+        memo = {id(self.data): self.data}
         for info in self.validation_info:
-            for name in ("tbl_checked", "extract"):
-                value = getattr(info, name, None)
-                if value is not None:
-                    memo[id(value)] = None
+            for table in (info.tbl_checked, info.extract):
+                if table is not None:
+                    memo[id(table)] = table
         new_validate = deepcopy(self, memo)
 
         # Process the new table through the centralized data processing pipeline
@@ -8303,7 +8302,7 @@ class Validate:
         # Reset interrogation state since we have a new table, but preserve validation steps
         new_validate.time_start = None
         new_validate.time_end = None
-        # Note: We keep validation_info as it contains the defined validation steps
+        new_validate.validation_info = _steps_as_defined(new_validate.validation_info)
 
         return new_validate
 

@@ -21787,34 +21787,25 @@ def test_set_tbl_interrogation_state_management() -> None:
     """Test that `set_tbl()` properly manages interrogation state."""
 
     table1 = pl.DataFrame({"a": [1, 2, 3]})
-    table2 = pl.DataFrame({"a": [4, 5, 6]})
+    table2 = pl.DataFrame({"a": [-1]})
+    original = Validate(data=table1).col_vals_gt(columns="a", value=0).interrogate()
 
-    # Create and interrogate original validation
-    original = (
-        Validate(data=table1, tbl_name="Original").col_vals_gt(columns="a", value=0).interrogate()
-    )
-
-    # Verify original has interrogation state
-    assert original.time_start is not None
-    assert original.time_end is not None
-    assert len(original.validation_info) > 0
-    assert all(hasattr(step, "all_passed") for step in original.validation_info)
-
-    # Apply set_tbl (should reset interrogation state)
     new_validation = original.set_tbl(table2, tbl_name="New")
-
-    # Verify interrogation state is reset
     assert new_validation.time_start is None
     assert new_validation.time_end is None
+    assert not new_validation.all_passed()
+    assert new_validation.n_passed() == {1: None}
+    assert original.n_passed() == {1: 3}
 
-    # Verify validation steps are preserved but not yet executed
-    assert len(new_validation.validation_info) == len(original.validation_info)
+    new_validation.interrogate()
+    assert new_validation.n_failed() == {1: 1}
+    assert new_validation.tbl_name == "New"
 
-    # Re-interrogate
-    new_result = new_validation.interrogate()
-    assert new_result.time_start is not None
-    assert new_result.time_end is not None
-    assert new_result.tbl_name == "New"
+
+def test_set_tbl_keeps_the_original_table_as_a_comparison() -> None:
+    baseline = pl.DataFrame({"a": [1, 2]})
+    plan = Validate(data=baseline).tbl_match(baseline)
+    assert plan.set_tbl(baseline.clone()).interrogate().all_passed()
 
 
 def _step_results(validation):
