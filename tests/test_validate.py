@@ -21752,22 +21752,15 @@ def test_set_tbl_with_string_and_path_inputs() -> None:
 
 
 def test_set_tbl_interrogation_state_management() -> None:
-    """Test that `set_tbl()` properly manages interrogation state."""
-
-    table1 = pl.DataFrame({"a": [1, 2, 3]})
-    table2 = pl.DataFrame({"a": [-1]})
-    original = Validate(data=table1).col_vals_gt(columns="a", value=0).interrogate()
-
-    new_validation = original.set_tbl(table2, tbl_name="New")
-    assert new_validation.time_start is None
-    assert new_validation.time_end is None
-    assert not new_validation.all_passed()
-    assert new_validation.n_passed() == {1: None}
+    original = Validate(pl.DataFrame({"a": [1, 2, 3]})).col_vals_gt("a", 0).interrogate()
+    replaced = original.set_tbl(pl.DataFrame({"a": [-1]}), tbl_name="New")
+    assert replaced.time_start is None
+    assert replaced.time_end is None
+    assert not replaced.all_passed()
+    assert replaced.n_passed() == {1: None}
     assert original.n_passed() == {1: 3}
-
-    new_validation.interrogate()
-    assert new_validation.n_failed() == {1: 1}
-    assert new_validation.tbl_name == "New"
+    assert replaced.interrogate().n_failed() == {1: 1}
+    assert replaced.tbl_name == "New"
 
 
 def test_set_tbl_keeps_the_original_table_as_a_comparison() -> None:
@@ -21776,15 +21769,22 @@ def test_set_tbl_keeps_the_original_table_as_a_comparison() -> None:
     assert plan.set_tbl(baseline.clone()).interrogate().all_passed()
 
 
-def test_set_tbl_preserves_expanded_steps_saved_without_the_selector():
-    old = pl.DataFrame({"a1": [1], "a2": [2]})
-    validation = Validate(old).col_vals_gt(starts_with("a"), 0).interrogate()
-    # Older saved validations kept the resolved columns but not the selector.
+def test_set_tbl_preserves_steps_saved_without_their_definitions():
+    old = pl.DataFrame({"a1": [1, 1], "a2": [2, 2], "g": ["x", "y"]})
+    validation = (
+        Validate(old)
+        .col_vals_gt(starts_with("a"), 0, segments="g")
+        .col_vals_gt("b", 0)
+        .interrogate()
+    )
+    # Simulate a saved plan from before v1.2.
     for step in validation.validation_info:
-        del step.active_spec, step.column_spec, step.brief_spec
+        del step.active_spec, step.column_spec, step.segments_spec, step.brief_spec
 
-    replaced = validation.set_tbl(pl.DataFrame({"a1": [1], "a2": [-1]}))
-    assert replaced.interrogate().n_failed() == {1: 0, 2: 1}
+    new = old.with_columns(pl.Series("a2", [1, -1]), pl.Series("b", [1, -1]))
+    replaced = validation.set_tbl(new)
+    for _ in range(2):
+        assert replaced.interrogate().n_failed() == {1: 0, 2: 0, 3: 0, 4: 1, 5: 1}
 
 
 def _step_results(validation):

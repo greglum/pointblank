@@ -8277,8 +8277,7 @@ class Validate:
         from copy import deepcopy
 
         self._check_not_results_only("set_tbl")
-        # Avoid copying the input and result tables (Spark can't), but keep any
-        # references to them in the plan, e.g. as a comparison table.
+        # Keep table references used in comparisons without copying Spark tables.
         memo = {id(self.data): self.data}
         for info in self.validation_info:
             for table in (info.tbl_checked, info.extract):
@@ -8288,12 +8287,10 @@ class Validate:
 
         new_validate.data = _process_data(tbl)
         _check_data_was_read(new_validate.data, param="tbl")
-        # (the path or connection string of the new table, which `to_yaml()` writes)
         new_validate._data_source = str(tbl) if isinstance(tbl, (str, Path)) else None
 
         if tbl_name is not None:
             new_validate.tbl_name = tbl_name
-
         if label is not None:
             new_validate.label = label
 
@@ -34767,26 +34764,29 @@ def _steps_as_defined(validation_info: list[_ValidationInfo]) -> list[_Validatio
     """
     Get the validation steps as they were defined, ready to be interrogated.
 
-    A step that hasn't been interrogated has its `active=` and `brief=` values recorded, since
-    interrogation resolves `active` and fills in the template elements of `brief`. A step from an
-    earlier interrogation is returned to its definition, and the steps that interrogation expanded
-    from a single step (one per column or segment, all sharing its `i_o`) become that one step again.
+    Save the original active and brief settings before interrogation resolves them.
+    On later runs, restore each definition once, before expanding columns and segments.
     """
     steps = []
-    prev_vi: _ValidationInfo | None = None
+    renumber = False
+    prev_i_o = None
     for vi in validation_info:
-        is_expansion_copy = vi.i_o is not None and prev_vi is not None and prev_vi.i_o == vi.i_o
-        prev_vi = vi
+        is_expansion_copy = vi.i_o is not None and vi.i_o == prev_i_o
+        prev_i_o = vi.i_o
         if vi.active_spec is None:
-            vi.active_spec = vi.active
+            vi.active_spec = True if vi.i is not None and vi.eval_error else vi.active
             vi.brief_spec = vi.brief
             if vi.i is not None:
+                # Older files stored expanded checks without their selectors and
+                # marked checks that errored inactive. Retry each as its own step.
+                renumber = True
                 vi._restore_plan()
-        elif is_expansion_copy and (vi.column_spec is not None or vi.segments_spec is not None):
-            # Older files kept the expanded steps but not the selector to recreate them.
+        elif is_expansion_copy:
             continue
         else:
             vi._restore_plan()
+        if renumber:
+            vi.i_o = len(steps) + 1
         steps.append(vi)
     return steps
 
