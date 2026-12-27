@@ -21439,58 +21439,26 @@ def test_set_tbl_preserves_validation_steps() -> None:
     assert all(step.all_passed for step in result.validation_info)
 
 
-def test_set_tbl_before_and_after_interrogation() -> None:
-    """Test `set_tbl()` behavior before and after interrogation."""
-
+@pytest.mark.parametrize("interrogated", [False, True])
+def test_set_tbl_before_and_after_interrogation(interrogated: bool) -> None:
     table1 = pl.DataFrame({"a": [1, 2, 3], "b": [4, 5, 6]})
     table2 = pl.DataFrame({"a": [7, 8, 9], "b": [10, 11, 12]})
+    plan = Validate(data=table1).col_vals_gt(columns="a", value=0).col_exists(columns=["a", "b"])
+    if interrogated:
+        plan.interrogate()
+    assert len(plan.validation_info) == 3
+    assert (plan.time_start is not None) == interrogated
+    assert (plan.time_end is not None) == interrogated
 
-    # Test set_tbl BEFORE interrogation
-    validation_before = (
-        Validate(data=table1).col_vals_gt(columns="a", value=0).col_exists(columns=["a", "b"])
-    )
+    replaced = plan.set_tbl(table2)
+    assert len(replaced.validation_info) == 3
+    assert replaced.time_start is None
+    assert replaced.time_end is None
 
-    # Should have validation_info but no interrogation results
-    assert len(validation_before.validation_info) == 3  # 1 + 2 (col_exists creates multiple steps)
-    assert validation_before.time_start is None
-    assert validation_before.time_end is None
-
-    # Apply set_tbl before interrogation
-    validation_before_new = validation_before.set_tbl(table2, tbl_name="Before Interrogation")
-    assert len(validation_before_new.validation_info) == 3
-    assert validation_before_new.time_start is None
-    assert validation_before_new.time_end is None
-
-    # Interrogate the new validation
-    result_before = validation_before_new.interrogate()
-    assert result_before.time_start is not None
-    assert result_before.time_end is not None
-    assert all(step.all_passed for step in result_before.validation_info)
-
-    # Test set_tbl AFTER interrogation
-    validation_after = (
-        Validate(data=table1)
-        .col_vals_gt(columns="a", value=0)
-        .col_exists(columns=["a", "b"])
-        .interrogate()
-    )
-
-    # Should have interrogation results
-    assert validation_after.time_start is not None
-    assert validation_after.time_end is not None
-
-    # Apply set_tbl after interrogation
-    validation_after_new = validation_after.set_tbl(table2, tbl_name="After Interrogation")
-
-    # Should reset interrogation state but preserve validation steps
-    assert len(validation_after_new.validation_info) == 3
-    assert validation_after_new.time_start is None  # Reset
-    assert validation_after_new.time_end is None  # Reset
-
-    # Re-interrogate
-    result_after = validation_after_new.interrogate()
-    assert result_after.time_start is not None
-    assert result_after.time_end is not None
+    result = replaced.interrogate()
+    assert result.time_start is not None
+    assert result.time_end is not None
+    assert all(step.all_passed for step in result.validation_info)
 
 
 def test_set_tbl_deep_copy_behavior() -> None:
@@ -21806,6 +21774,17 @@ def test_set_tbl_keeps_the_original_table_as_a_comparison() -> None:
     baseline = pl.DataFrame({"a": [1, 2]})
     plan = Validate(data=baseline).tbl_match(baseline)
     assert plan.set_tbl(baseline.clone()).interrogate().all_passed()
+
+
+def test_set_tbl_preserves_expanded_steps_saved_without_the_selector():
+    old = pl.DataFrame({"a1": [1], "a2": [2]})
+    validation = Validate(old).col_vals_gt(starts_with("a"), 0).interrogate()
+    # Older saved validations kept the resolved columns but not the selector.
+    for step in validation.validation_info:
+        del step.active_spec, step.column_spec, step.brief_spec
+
+    replaced = validation.set_tbl(pl.DataFrame({"a1": [1], "a2": [-1]}))
+    assert replaced.interrogate().n_failed() == {1: 0, 2: 1}
 
 
 def _step_results(validation):

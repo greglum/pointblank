@@ -8276,8 +8276,9 @@ class Validate:
         """
         from copy import deepcopy
 
-        # Don't copy backend tables (Spark, for example). A step may also use the
-        # original table as its comparison, so keep that reference when replacing data.
+        self._check_not_results_only("set_tbl")
+        # Avoid copying the input and result tables (Spark can't), but keep any
+        # references to them in the plan, e.g. as a comparison table.
         memo = {id(self.data): self.data}
         for info in self.validation_info:
             for table in (info.tbl_checked, info.extract):
@@ -8285,21 +8286,17 @@ class Validate:
                     memo[id(table)] = table
         new_validate = deepcopy(self, memo)
 
-        # Process the new table through the centralized data processing pipeline
         new_validate.data = _process_data(tbl)
         _check_data_was_read(new_validate.data, param="tbl")
         # (the path or connection string of the new table, which `to_yaml()` writes)
         new_validate._data_source = str(tbl) if isinstance(tbl, (str, Path)) else None
 
-        # Update table name if provided, otherwise keep existing
         if tbl_name is not None:
             new_validate.tbl_name = tbl_name
 
-        # Update label if provided, otherwise keep existing
         if label is not None:
             new_validate.label = label
 
-        # Reset interrogation state since we have a new table, but preserve validation steps
         new_validate.time_start = None
         new_validate.time_end = None
         new_validate.validation_info = _steps_as_defined(new_validate.validation_info)
@@ -34783,7 +34780,10 @@ def _steps_as_defined(validation_info: list[_ValidationInfo]) -> list[_Validatio
         if vi.active_spec is None:
             vi.active_spec = vi.active
             vi.brief_spec = vi.brief
-        elif is_expansion_copy:
+            if vi.i is not None:
+                vi._restore_plan()
+        elif is_expansion_copy and (vi.column_spec is not None or vi.segments_spec is not None):
+            # Older files kept the expanded steps but not the selector to recreate them.
             continue
         else:
             vi._restore_plan()

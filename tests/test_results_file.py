@@ -517,6 +517,7 @@ def test_read_validation_can_be_saved_with_write_file(small_table, tmp_path):
     "call",
     [
         lambda v: v.interrogate(),
+        lambda v: v.set_tbl(pl.DataFrame({"a": [1]})),
         lambda v: v.get_data_extracts(),
         lambda v: v.get_sundered_data(),
         lambda v: v.get_row_flags(),
